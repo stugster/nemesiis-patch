@@ -179,6 +179,7 @@ C:\Nemesiis-patch\
 ## Credits
 
 - Danny at Offsite Cloud, for reporting the RD Web Access false positive: the November 2026 cumulative update replaced the files under `C:\Windows\Web\RDWeb` on every RDS broker server, and the hunt flagged them as changed web files.
+- Danny at Offsite Cloud, for reporting the domain controller false positive: on a DC every domain account an admin created in the window raised the new-accounts alert.
 
 ## Sources
 
