@@ -48,8 +48,10 @@
     - Temporary ASP.NET Files: generated source containing Unicode line separators or
       process-launching code. ASP.NET usually deletes generated source, so a clean result
       here proves nothing on its own.
-    - Microsoft Defender detections, new local accounts (4720), additions to local
-      Administrators (4732).
+    - Microsoft Defender detections, new accounts (4720), additions to Administrators (4732),
+      Domain Admins (4728) and Enterprise Admins (4756). On a domain controller only changes
+      made by the machine itself (SYSTEM, a computer account, an IIS app pool) alert; changes
+      by named admins are recorded in account-changes.csv.
     - Evidence (logs in the window, flagged files, CSVs, Security/System/Application/Sysmon/
       Defender event logs) is zipped and SHA-256 hashed. Nothing is uploaded anywhere.
 
@@ -392,11 +394,40 @@ function Invoke-Hunt {
     if ($det.Count) { Write-Log "  ALERT $($det.Count) Microsoft Defender detection(s) in the window" }
   } catch { Write-Log "  Defender detections not readable: $($_.Exception.Message)" }
 
-  # New local accounts and Administrators additions
-  try { $f.NewAccounts = @(Get-WinEvent -LogName Security -FilterXPath "*[System[(EventID=4720) and TimeCreated[timediff(@SystemTime) <= $ms]]]" -ErrorAction Stop).Count } catch {}
-  try { $f.AdminGroupAdds = @(Get-WinEvent -LogName Security -FilterXPath "*[System[(EventID=4732) and TimeCreated[timediff(@SystemTime) <= $ms]]] and *[EventData[Data[@Name='TargetSid']='S-1-5-32-544']]" -ErrorAction Stop).Count } catch {}
-  if ($f.NewAccounts)    { Write-Log "  ALERT $($f.NewAccounts) account(s) created (4720)" }
-  if ($f.AdminGroupAdds) { Write-Log "  ALERT $($f.AdminGroupAdds) addition(s) to local Administrators (4732)" }
+  # New accounts and Administrators additions. On a domain controller 4720 logs every domain account an
+  # admin creates, so there only changes made by the machine itself alert: SYSTEM, LOCAL/NETWORK SERVICE,
+  # a computer account (name ending in $) or an IIS app pool, which is what code running inside w3wp.exe
+  # would show as. Changes made by named accounts are recorded in account-changes.csv but do not alert.
+  $isDC = $false; try { $isDC = (Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).DomainRole -ge 4 } catch {}
+  $acctXPath = "*[System[(EventID=4720 or EventID=4732 or EventID=4728 or EventID=4756) and TimeCreated[timediff(@SystemTime) <= $ms]]]"
+  $acctRows = @()
+  try {
+    $acctRows = @(Get-WinEvent -LogName Security -FilterXPath $acctXPath -ErrorAction Stop | ForEach-Object {
+      $x = [xml]$_.ToXml(); $d = @{}; $x.Event.EventData.Data | ForEach-Object { $d[$_.Name] = $_.'#text' }
+      $kind = switch ($_.Id) {
+        4720 { 'Account created' }
+        4732 { if ($d['TargetSid'] -eq 'S-1-5-32-544') { 'Added to Administrators' } }
+        4728 { if ($d['TargetSid'] -match '-512$') { 'Added to Domain Admins' } }
+        4756 { if ($d['TargetSid'] -match '-519$') { 'Added to Enterprise Admins' } }
+      }
+      if (-not $kind) { return }
+      $by = "$($d['SubjectDomainName'])\$($d['SubjectUserName'])"
+      $machine = ($d['SubjectUserSid'] -in 'S-1-5-18', 'S-1-5-19', 'S-1-5-20') -or ($d['SubjectUserName'] -like '*$') -or ($d['SubjectDomainName'] -eq 'IIS APPPOOL')
+      $who = if ($_.Id -eq 4720) { "$($d['TargetDomainName'])\$($d['TargetUserName'])" } else { "$($d['MemberName']) $($d['MemberSid'])" }
+      [pscustomobject]@{ Time = $_.TimeCreated; EventId = $_.Id; Change = $kind; Account = $who; Group = $(if ($_.Id -ne 4720) { "$($d['TargetDomainName'])\$($d['TargetUserName'])" })
+        By = $by; ByMachine = $machine; Alert = ((-not $isDC) -or $machine) }
+    })
+  } catch { if ($_.Exception.Message -notmatch 'No events were found') { Write-Log "  Security log not readable: $($_.Exception.Message)" } }
+  if ($acctRows.Count) { $acctRows | Export-Csv (Join-Path $ev 'account-changes.csv') -NoTypeInformation }
+  $f.NewAccounts    = @($acctRows | Where-Object { $_.Alert -and $_.EventId -eq 4720 }).Count
+  $f.AdminGroupAdds = @($acctRows | Where-Object { $_.Alert -and $_.EventId -ne 4720 }).Count
+  if ($isDC) {
+    $quiet = @($acctRows | Where-Object { -not $_.Alert })
+    Write-Log "  Domain controller: account changes made by named accounts are recorded, not alerted ($($quiet.Count) in account-changes.csv)"
+  }
+  $acctRows | Where-Object Alert | Select-Object -First 10 | ForEach-Object { Write-Log "    $($_.Time.ToString('yyyy-MM-dd HH:mm'))  $($_.Change): $($_.Account)  by $($_.By)" }
+  if ($f.NewAccounts)    { Write-Log "  ALERT $($f.NewAccounts) account(s) created (4720)$(if ($isDC) { ' by the machine itself, not a named admin' })" }
+  if ($f.AdminGroupAdds) { Write-Log "  ALERT $($f.AdminGroupAdds) addition(s) to Administrators / Domain Admins / Enterprise Admins$(if ($isDC) { ' by the machine itself, not a named admin' })" }
 
   # Event logs
   Write-Log "  Exporting event logs..."
