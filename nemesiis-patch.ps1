@@ -42,7 +42,8 @@
       (X( tokens, encoded Unicode quotes and line separators such as %E2%80%A8, very long paths).
     - Web roots of every IIS site, application and virtual directory (read from
       applicationHost.config, so Exchange OWA/ECP are included): script and binary files
-      created or changed in the lookback window.
+      created or changed in the lookback window. Files with a valid Microsoft signature
+      (Windows updates, for example RDWeb on RDS servers) are recorded but not alerted on.
     - Temporary ASP.NET Files: generated source containing Unicode line separators or
       process-launching code. ASP.NET usually deletes generated source, so a clean result
       here proves nothing on its own.
@@ -321,14 +322,29 @@ function Invoke-Hunt {
   Write-Progress -Id 2 -Activity 'Web roots' -Completed
   $changed = @($changed | Sort-Object FullName -Unique)
   $i = 0
+  # Files Windows Update replaced (for example C:\Windows\Web\RDWeb after a cumulative update) carry a valid
+  # Microsoft signature, embedded or through a Windows catalog. Any edit to the file breaks that signature, so
+  # these are recorded but not alerted on. Anything unsigned, or signed by anyone else, still alerts.
   $changedRows = foreach ($c in $changed) {
     $i++
     if ($c.Length -le 20MB) { Copy-Item $c.FullName (Join-Path $ev ("files\web\{0:D4}_{1}" -f $i, $c.Name)) -ErrorAction SilentlyContinue }
-    [pscustomobject]@{ N = $i; Path = $c.FullName; Created = $c.CreationTime; Modified = $c.LastWriteTime; Size = $c.Length; SHA256 = (Get-FileSha256 $c.FullName) }
+    $sig = $null; try { $sig = Get-AuthenticodeSignature -LiteralPath $c.FullName -ErrorAction Stop } catch { }
+    $signer = if ($sig -and $sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '' }
+    $msOk = [bool]($sig -and $sig.Status -eq 'Valid' -and $signer -match 'O=Microsoft Corporation')
+    [pscustomobject]@{ N = $i; Path = $c.FullName; Created = $c.CreationTime; Modified = $c.LastWriteTime; Size = $c.Length
+      SHA256 = (Get-FileSha256 $c.FullName); Signature = $(if ($sig) { "$($sig.Status) $($sig.SignatureType)" } else { 'Unreadable' }); Signer = $signer
+      Verdict = $(if ($msOk) { 'Microsoft-signed, not alerted' } else { 'REVIEW' }) }
   }
+  $changedRows = @($changedRows)
   $changedRows | Export-Csv (Join-Path $ev 'changed-web-files.csv') -NoTypeInformation
-  $f.ChangedWebFiles = $changed.Count
-  if ($changed.Count) { Write-Log "  ALERT $($changed.Count) script/binary file(s) created or changed in web roots (changed-web-files.csv). Rule out legitimate deployments." }
+  $msFiles = @($changedRows | Where-Object Verdict -ne 'REVIEW')
+  $review  = @($changedRows | Where-Object Verdict -eq 'REVIEW')
+  $f.ChangedWebFiles = $review.Count
+  if ($msFiles.Count) { Write-Log "  $($msFiles.Count) changed file(s) in web roots carry a valid Microsoft signature (Windows updates). Recorded in changed-web-files.csv, not alerted." }
+  if ($review.Count) {
+    Write-Log "  ALERT $($review.Count) script/binary file(s) created or changed in web roots without a valid Microsoft signature (changed-web-files.csv). Rule out legitimate deployments."
+    $review | Select-Object -First 10 | ForEach-Object { Write-Log "    $($_.Modified.ToString('yyyy-MM-dd HH:mm'))  $($_.Signature)  $($_.Path)" }
+  }
 
   # Temporary ASP.NET Files: generated source
   Write-Log "  Checking Temporary ASP.NET Files..."
