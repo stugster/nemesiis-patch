@@ -77,7 +77,7 @@ Runs first, because patching and restarting destroy evidence. It uses CERT-EU's 
 - **Snapshot:** running processes with command lines, `netstat -ano`, scheduled tasks.
 - **Programs started by `w3wp.exe`:** live now, plus history from Security event 4688 (needs process creation auditing) and Sysmon event 1 (if installed). `csc.exe`, `vbc.exe`, `cvtres.exe`, `conhost.exe` and `WerFault.exe` are normal ASP.NET children and are not alerted on.
 - **IIS and HTTP.sys error logs:** `/.../` and `\..\` paths, cookieless `(X(` tokens, encoded Unicode quotes and line separators such as `%E2%80%A8`, and paths over 1,024 characters. Progress is shown as it goes.
-- **Web roots:** every IIS site, application and virtual directory, read from `applicationHost.config` (so Exchange OWA and ECP are included). Flags script and binary files (`.aspx`, `.ashx`, `.asmx`, `.config`, `.dll`, `.exe`, `.ps1` and similar) created or changed in the window. Files with a valid Microsoft signature, embedded or through a Windows catalog, are recorded in `changed-web-files.csv` with their signer but do not alert: Windows updates replace files such as `C:\Windows\Web\RDWeb` on RD Web Access and RDS broker servers, and any edit to such a file breaks its signature.
+- **Web roots:** every IIS site, application and virtual directory, read from `applicationHost.config` (so Exchange OWA and ECP are included). Flags script and binary files (`.aspx`, `.ashx`, `.asmx`, `.config`, `.dll`, `.exe`, `.ps1` and similar) created or changed in the window. Changes made by Windows updates are recorded in `changed-web-files.csv` but do not alert. A file counts as a Windows update change if it has a valid Microsoft signature (embedded or through a Windows catalog), or if it is under `C:\Windows` and was written between 30 minutes before and 12 hours after a successful Windows Update install; the CSV's Verdict column then names the update and its KB. This covers RD Web Access and RDS broker servers, where cumulative updates replace the files under `C:\Windows\Web\RDWeb` (for example `TSPortalWebPart.dll`, `RDWebServiceAsp.dll` and `login.aspx`).
 - **Temporary ASP.NET Files:** generated source containing Unicode line separators or code that starts processes. ASP.NET usually deletes generated source, so a clean result here proves nothing on its own.
 - **Microsoft Defender detections**, new local accounts (event 4720) and additions to local Administrators (event 4732).
 - **Event logs exported:** Security, System, Application, Sysmon and Defender (those that exist).
@@ -175,6 +175,10 @@ C:\Nemesiis-patch\
 - **A clean hunt is not proof of a clean server.** Check your EDR as well.
 - **Catalog lookup** has been tested against the live catalog for Server 2019 with .NET 4.7.2 and 4.8. The rules for Server 2016, 2022 and 2025 are written but not yet tested.
 - **QuickEdit Mode** in the PowerShell console freezes a script when you click in the window. The script switches it off while it runs and puts it back afterwards.
+
+## Credits
+
+- Danny at Offsite Cloud, for reporting the RD Web Access false positive: the November 2026 cumulative update replaced the files under `C:\Windows\Web\RDWeb` on every RDS broker server, and the hunt flagged them as changed web files.
 
 ## Sources
 

@@ -43,7 +43,8 @@
     - Web roots of every IIS site, application and virtual directory (read from
       applicationHost.config, so Exchange OWA/ECP are included): script and binary files
       created or changed in the lookback window. Files with a valid Microsoft signature
-      (Windows updates, for example RDWeb on RDS servers) are recorded but not alerted on.
+      (Windows updates, for example RDWeb on RDS servers), or under C:\Windows and changed within
+      12 hours of a logged Windows Update install, are recorded (with the KB) but not alerted on.
     - Temporary ASP.NET Files: generated source containing Unicode line separators or
       process-launching code. ASP.NET usually deletes generated source, so a clean result
       here proves nothing on its own.
@@ -325,22 +326,41 @@ function Invoke-Hunt {
   # Files Windows Update replaced (for example C:\Windows\Web\RDWeb after a cumulative update) carry a valid
   # Microsoft signature, embedded or through a Windows catalog. Any edit to the file breaks that signature, so
   # these are recorded but not alerted on. Anything unsigned, or signed by anyone else, still alerts.
+  # Successful Windows Update installs, used to explain files under C:\Windows that an update replaced
+  # (for example C:\Windows\Web\RDWeb on RD Web Access and RDS broker servers). QueryHistory dates are UTC.
+  $wuHist = @()
+  if ($changed.Count) {
+    try {
+      $hs = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher(); $hn = $hs.GetTotalHistoryCount()
+      if ($hn -gt 0) { $wuHist = @($hs.QueryHistory(0, $hn) | Where-Object { $_.ResultCode -in 2, 3 -and $_.Title -notmatch 'Definition|Defender Antivirus|Malicious Software' }) }
+    } catch { Write-Log "  Could not read Windows Update history: $($_.Exception.Message)" }
+  }
   $changedRows = foreach ($c in $changed) {
     $i++
     if ($c.Length -le 20MB) { Copy-Item $c.FullName (Join-Path $ev ("files\web\{0:D4}_{1}" -f $i, $c.Name)) -ErrorAction SilentlyContinue }
     $sig = $null; try { $sig = Get-AuthenticodeSignature -LiteralPath $c.FullName -ErrorAction Stop } catch { }
     $signer = if ($sig -and $sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '' }
     $msOk = [bool]($sig -and $sig.Status -eq 'Valid' -and $signer -match 'O=Microsoft Corporation')
+    $byUpdate = $null
+    if (-not $msOk -and $c.FullName -like "$env:windir\*") {
+      # Written by Windows servicing: changed from 30 minutes before a successful update install was logged
+      # to 12 hours after it (files in use are replaced at the next restart). Nearest install wins.
+      $byUpdate = $wuHist | Where-Object { $m = ($c.LastWriteTimeUtc - $_.Date).TotalMinutes; $m -ge -30 -and $m -le 720 } |
+        Sort-Object { [Math]::Abs(($c.LastWriteTimeUtc - $_.Date).TotalMinutes) } | Select-Object -First 1
+    }
     [pscustomobject]@{ N = $i; Path = $c.FullName; Created = $c.CreationTime; Modified = $c.LastWriteTime; Size = $c.Length
       SHA256 = (Get-FileSha256 $c.FullName); Signature = $(if ($sig) { "$($sig.Status) $($sig.SignatureType)" } else { 'Unreadable' }); Signer = $signer
-      Verdict = $(if ($msOk) { 'Microsoft-signed, not alerted' } else { 'REVIEW' }) }
+      Verdict = $(if ($msOk) { 'Microsoft-signed, not alerted' } elseif ($byUpdate) { "Windows update, not alerted: $($byUpdate.Title)" } else { 'REVIEW' }) }
   }
   $changedRows = @($changedRows)
   $changedRows | Export-Csv (Join-Path $ev 'changed-web-files.csv') -NoTypeInformation
   $msFiles = @($changedRows | Where-Object Verdict -ne 'REVIEW')
   $review  = @($changedRows | Where-Object Verdict -eq 'REVIEW')
   $f.ChangedWebFiles = $review.Count
-  if ($msFiles.Count) { Write-Log "  $($msFiles.Count) changed file(s) in web roots carry a valid Microsoft signature (Windows updates). Recorded in changed-web-files.csv, not alerted." }
+  if ($msFiles.Count) {
+    Write-Log "  $($msFiles.Count) changed file(s) in web roots came from Windows updates (valid Microsoft signature, or under C:\Windows and written by a logged update install). Recorded in changed-web-files.csv, not alerted."
+    $msFiles | Group-Object Verdict | ForEach-Object { Write-Log "    $($_.Count) x $($_.Name)" }
+  }
   if ($review.Count) {
     Write-Log "  ALERT $($review.Count) script/binary file(s) created or changed in web roots without a valid Microsoft signature (changed-web-files.csv). Rule out legitimate deployments."
     $review | Select-Object -First 10 | ForEach-Object { Write-Log "    $($_.Modified.ToString('yyyy-MM-dd HH:mm'))  $($_.Signature)  $($_.Path)" }
