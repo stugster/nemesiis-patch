@@ -87,7 +87,7 @@ Everything is zipped to `C:\Nemesiis-patch\Evidence\Evidence-<server>-<time>.zip
 ### 2. Update
 
 - Searches Windows Update directly, skipping WSUS and NinjaOne patch approval, and lists everything it offers.
-- Installs the newest .NET Framework update offered, and the `2026-12 Cumulative Update for Windows`, skipping previews.
+- Installs the newest .NET Framework update offered, and the 2026-12 Windows update, skipping previews. Windows Update names it `2026-12 Cumulative Update for Windows ...` on servers and older Windows 11 builds, and `2026-12 Security Update (KBxxxxxxx)` on newer Windows 11 builds; both are accepted.
 - **If Windows Update does not offer a .NET update** and .NET is still unpatched (seen on Server 2019 with .NET 4.7.2), it:
   1. checks whether the update is already installed and only waiting for a restart;
   2. otherwise looks up the matching December 2026 or later .NET update in the Microsoft Update Catalog, by Windows version, .NET version and x64;

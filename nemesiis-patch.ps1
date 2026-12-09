@@ -54,7 +54,7 @@
   PHASE 2  PATCH
     Searches Windows Update directly (skips WSUS / NinjaOne approval), lists everything it offers, and installs:
       the newest ".NET Framework" update offered                fixes CVE-2026-142748
-      "2026-12 Cumulative Update for Windows / server OS ..."  fixes CVE-2026-145705 (skip with -SkipWindowsCU)
+      "2026-12 Cumulative Update for Windows / server OS ..." or "2026-12 Security Update (KB...)"  fixes CVE-2026-145705 (skip with -SkipWindowsCU)
     If no .NET update is offered and .NET is unpatched, it finds the matching December 2026 (or later)
     .NET update in the Microsoft Update Catalog, downloads the .msu from windowsupdate.com, checks it
     is signed by Microsoft and installs it with wusa.exe. -NetUpdate overrides this with your own file.
@@ -501,7 +501,7 @@ function Invoke-Patch {
     if ($t -match 'Preview' -or $ids.ContainsKey($u.Identity.UpdateID)) { continue }
     # Any .NET Framework update (Windows Update only offers the newest, which supersedes the rest)
     $isNet = $t -match '\.NET Framework' -and $t -notmatch '\.NET (Core|[5-9]|1\d)'
-    $isCU  = (-not $SkipWindowsCU) -and ($t -match '^2026-12 Cumulative Update for (Windows|Microsoft server operating system)') -and ($t -notmatch '\.NET')
+    $isCU  = (-not $SkipWindowsCU) -and ($t -match '^2026-12 (Cumulative Update for (Windows|Microsoft server operating system)|Security Update \(KB\d+\))') -and ($t -notmatch '\.NET')
     if ($isNet -or $isCU) {
       if ($isNet) { $netOffered = $true }
       if (-not $u.EulaAccepted) { $u.AcceptEula() }
@@ -560,7 +560,7 @@ function Invoke-Verify([bool]$CheckCU) {
     $s = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher()
     $n = $s.GetTotalHistoryCount()
     $hist = if ($n -gt 0) { @($s.QueryHistory(0, $n)) } else { @() }
-    $cuOk = [bool]($hist | Where-Object { $_.Title -match '^2026-12 Cumulative Update for (Windows|Microsoft server operating system)' -and $_.Title -notmatch '\.NET' -and $_.ResultCode -eq 2 })
+    $cuOk = [bool]($hist | Where-Object { $_.Title -match '^2026-12 (Cumulative Update for (Windows|Microsoft server operating system)|Security Update \(KB\d+\))' -and $_.Title -notmatch '\.NET' -and $_.ResultCode -eq 2 })
   }
   $pending = Test-RebootPending
   $bad = @(Get-W3wpChildrenLive | Where-Object { $Benign -notcontains $_.Name })
