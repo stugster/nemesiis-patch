@@ -198,6 +198,7 @@ C:\Nemesiis-patch\
 
 - Danny at Offsite Cloud, for reporting the RD Web Access false positive: the November 2026 cumulative update replaced the files under `C:\Windows\Web\RDWeb` on every RDS broker server, and the hunt flagged them as changed web files.
 - Danny at Offsite Cloud, for reporting the domain controller false positive: on a DC every domain account an admin created in the window raised the new-accounts alert.
+- Paul at Blue Planet Networking, for flagging Microsoft's 10 December 2026 out-of-band IIS update (CVE-2026-105519), which led to the Windows build check in verify.
 
 ## Sources
 
