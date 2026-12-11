@@ -1,13 +1,14 @@
 # nemesiis-patch
 
-One PowerShell script for Windows servers that run IIS, covering two Microsoft vulnerabilities fixed on 8 December 2026:
+One PowerShell script for Windows servers that run IIS, covering three Microsoft vulnerabilities fixed in December 2026:
 
 | CVE | Name | What it is | Fixed by |
 |---|---|---|---|
 | CVE-2026-142748 | NemesIIS | Unauthenticated remote code execution in ASP.NET on .NET Framework (CVSS 9.8). ASP.NET Core and .NET 5+ are not affected | December 2026 .NET Framework cumulative update |
 | CVE-2026-145705 | iis2bleed | Out-of-bounds read in HTTP.sys HTTP/2 and HTTP/3 range handling (CVSS 7.5). Can leak `web.config` or crash the server | December 2026 Windows cumulative update |
+| CVE-2026-105519 | | IIS vulnerability that lets an unauthenticated attacker bypass application access restrictions. Microsoft rates it Critical and reports active exploitation. Depending on the application it can expose data, reach protected functions, crash the server or run code | Out-of-band Windows cumulative update, 10 December 2026 (table below) |
 
-The script checks for signs of compromise and saves the evidence **before** anything changes, installs both updates, restarts, then checks the updates applied by itself after the restart.
+The script checks for signs of compromise and saves the evidence **before** anything changes, installs the updates, restarts, then checks the updates applied by itself after the restart.
 
 ## Quick start
 
@@ -88,6 +89,7 @@ Everything is zipped to `C:\Nemesiis-patch\Evidence\Evidence-<server>-<time>.zip
 
 - Searches Windows Update directly, skipping WSUS and NinjaOne patch approval, and lists everything it offers.
 - Installs the newest .NET Framework update offered, and the 2026-12 Windows update, skipping previews. Windows Update names it `2026-12 Cumulative Update for Windows ...` on servers and older Windows 11 builds, and `2026-12 Security Update (KBxxxxxxx)` on newer Windows 11 builds; both are accepted.
+- The 10 December out-of-band update is also titled `2026-12 Cumulative Update for ...`, contains the 8 December update, and replaces it in Windows Update, so it is picked up the same way. If the Windows build is still below the fixed build and Windows Update offers nothing (for example a WSUS server that has not approved it), the log names the KB to approve or download.
 - **If Windows Update does not offer a .NET update** and .NET is still unpatched (seen on Server 2019 with .NET 4.7.2), it:
   1. checks whether the update is already installed and only waiting for a restart;
   2. otherwise looks up the matching December 2026 or later .NET update in the Microsoft Update Catalog, by Windows version, .NET version and x64;
@@ -111,7 +113,7 @@ It does **not** restart by itself:
 Runs automatically after the restart, then removes its own task. Retries at the next two boots if a restart is still pending. Checks:
 
 - the .NET Framework 4.x build (`mscorlib.dll`) is at or above the fixed build;
-- the December cumulative update is in the update history;
+- the Windows build (`CurrentBuildNumber.UBR`) is at or above the 10 December out-of-band build below. A server with only the 8 December update fails this check. Windows versions not in the table fall back to any successful 2026-12 cumulative update in the history;
 - no restart is still pending;
 - no unexpected programs are running under `w3wp.exe`.
 
@@ -124,6 +126,22 @@ Fixed .NET builds, from Aikido's copy of Microsoft's Security Update Guide (matc
 | 4.7.2 | 4.7.4152.0 |
 
 .NET 3.5 is updated by the same packages but is not checked separately.
+
+Fixed Windows builds, from Microsoft's KB articles for the 10 December 2026 out-of-band updates (each is cumulative and includes the 8 December update):
+
+| Windows | KB | Fixed build |
+|---|---|---|
+| Server 2016 / Windows 10 1607 | KB5143581 | 14393.9784 |
+| Server 2019 / Windows 10 1809 | KB5143582 | 17763.9625 |
+| Server 2022 (including Hotpatch) | KB5143584 | 20348.6019 |
+| Server 2025 | KB5143580 | 26100.34034 |
+| Windows 10 21H2 / 22H2 | KB5143583 | 19044.7943 / 19045.7943 |
+| Windows 11 24H2 / 25H2 / 26H2 | KB5143579 | 26100.10251 / 26200.10251 / 26300.10251 |
+| Windows 11 26H1 | KB5143578 | 28000.3782 |
+
+Hotpatch builds for Server 2025 (KB5143588) and Windows 11 (KB5143587) are not in the table yet.
+
+If a server was compromised, Microsoft also advises checking whether ASP.NET machine keys were exposed and rotating them. Rotating keys does not remove an attacker or replace the update.
 
 ## Alerts and results
 
@@ -188,3 +206,5 @@ C:\Nemesiis-patch\
 - [watchTowr: NemesIIS FAQ](https://watchtowr.com/intelligence/nemesiis-microsoft-iis-cve-2026-142748-faq/)
 - [Microsoft Security Update Guide: CVE-2026-142748](https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-142748)
 - [Microsoft Security Update Guide: CVE-2026-145705](https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-145705)
+- [MSRC: Customer guidance for the out-of-band IIS security update, CVE-2026-105519](https://www.microsoft.com/en-us/msrc/blog/2026/12/customer-guidance-for-the-out-of-band-iis-security-update-cve-2026-105519)
+- [Microsoft Security Update Guide: CVE-2026-105519](https://msrc.microsoft.com/update-guide/vulnerability/CVE-2026-105519)

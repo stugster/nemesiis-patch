@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
-  NemesIIS (CVE-2026-142748) and iis2bleed (CVE-2026-145705): check for compromise, preserve
+  NemesIIS (CVE-2026-142748), iis2bleed (CVE-2026-145705) and the IIS access-restriction bypass
+  (CVE-2026-105519, out-of-band 2026-12-10): check for compromise, preserve
   evidence, patch, restart, then verify automatically after the restart.
 
 .DESCRIPTION
@@ -59,6 +60,9 @@
     Searches Windows Update directly (skips WSUS / NinjaOne approval), lists everything it offers, and installs:
       the newest ".NET Framework" update offered                fixes CVE-2026-142748
       "2026-12 Cumulative Update for Windows / server OS ..." or "2026-12 Security Update (KB...)"  fixes CVE-2026-145705 (skip with -SkipWindowsCU)
+        Windows Update offers the 2026-12-10 out-of-band cumulative update (KB5143581 Server 2016,
+        KB5143582 Server 2019, KB5143584 Server 2022, KB5143580 Server 2025), which also fixes
+        CVE-2026-105519. Verify checks the OS build reached it, not just that a 2026-12 CU installed.
     If no .NET update is offered and .NET is unpatched, it finds the matching December 2026 (or later)
     .NET update in the Microsoft Update Catalog, downloads the .msu from windowsupdate.com, checks it
     is signed by Microsoft and installs it with wusa.exe. -NetUpdate overrides this with your own file.
@@ -577,6 +581,16 @@ function Invoke-Patch {
     }
   }
 
+  # Windows CU: say so plainly if the out-of-band fix (CVE-2026-105519) is needed but was not offered
+  if (-not $SkipWindowsCU) {
+    $cu = Get-WinCuStatus
+    $cuOffered = @($wanted | Where-Object { $_.Title -notmatch '\.NET' }).Count -gt 0
+    if ($cu.Known -and -not $cu.Patched -and -not $cuOffered) {
+      if (Test-RebootPending) { Write-Log "  Windows build $($cu.Build) is below $($cu.Required) and nothing new was offered; a restart is pending, which may finish it." }
+      else { Write-Log "  WARNING Windows build $($cu.Build) is below $($cu.Required) and Windows Update did not offer $($cu.Kb). If this server uses WSUS, approve $($cu.Kb); otherwise install it from https://www.catalog.update.microsoft.com/Search.aspx?q=$($cu.Kb)" }
+    }
+  }
+
   $net = Get-NetFxStatus
   $netPendingRestart = $false
   $netManual = $false
@@ -620,21 +634,57 @@ function Invoke-Patch {
 }
 
 # ---------------------------------------------------------------- PHASE 4: VERIFY
+# Windows cumulative update that fixes CVE-2026-145705 (iis2bleed, 2026-12-08) and CVE-2026-105519
+# (IIS access-restriction bypass, exploited, out-of-band 2026-12-10). The out-of-band updates are cumulative
+# and contain the 2026-12-08 update, so the OS build (CurrentBuildNumber.UBR) must reach these numbers.
+# Source: Microsoft KB articles for KB5143578 to KB5143584, all titled "December 10, 2026 ... Out-of-band".
+function Get-WinCuStatus {
+  $cv = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue
+  $build = [int]$cv.CurrentBuildNumber; $ubr = [int]$cv.UBR
+  $server = ($cv.InstallationType -ne 'Client')
+  $need = switch ($build) {
+    14393 { @{ Ubr = 9784;  Kb = 'KB5143581' } }                    # Server 2016 / Windows 10 1607
+    17763 { @{ Ubr = 9625;  Kb = 'KB5143582' } }                    # Server 2019 / Windows 10 1809
+    19044 { @{ Ubr = 7943;  Kb = 'KB5143583' } }                    # Windows 10 21H2
+    19045 { @{ Ubr = 7943;  Kb = 'KB5143583' } }                    # Windows 10 22H2
+    20348 { @{ Ubr = 6019;  Kb = 'KB5143584' } }                    # Server 2022 (Hotpatch too)
+    26100 { if ($server) { @{ Ubr = 34034; Kb = 'KB5143580' } }     # Server 2025
+            else         { @{ Ubr = 10251; Kb = 'KB5143579' } } }   # Windows 11 24H2
+    26200 { @{ Ubr = 10251; Kb = 'KB5143579' } }                    # Windows 11 25H2
+    26300 { @{ Ubr = 10251; Kb = 'KB5143579' } }                    # Windows 11 26H2
+    28000 { @{ Ubr = 3782;  Kb = 'KB5143578' } }                    # Windows 11 26H1
+  }
+  [pscustomobject]@{
+    Build = "$build.$ubr"; Known = [bool]$need
+    Required = $(if ($need) { "$build.$($need.Ubr)" }); Kb = $(if ($need) { $need.Kb })
+    Patched = [bool]($need -and $ubr -ge $need.Ubr)
+  }
+}
+
 function Invoke-Verify([bool]$CheckCU) {
   $net = Get-NetFxStatus
-  $cuOk = $true
+  $cuOk = $true; $cuText = 'skipped'
   if ($CheckCU) {
-    $s = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher()
-    $n = $s.GetTotalHistoryCount()
-    $hist = if ($n -gt 0) { @($s.QueryHistory(0, $n)) } else { @() }
-    $cuOk = [bool]($hist | Where-Object { $_.Title -match '^2026-12 (Cumulative Update for (Windows|Microsoft server operating system)|Security Update \(KB\d+\))' -and $_.Title -notmatch '\.NET' -and $_.ResultCode -eq 2 })
+    $cu = Get-WinCuStatus
+    if ($cu.Known) {
+      # The running build only changes after the restart; until then a pending restart reports PENDING below
+      $cuOk = $cu.Patched
+      $cuText = "Windows build $($cu.Build) $(if ($cu.Patched) { 'OK' } else { "MISSING, needs $($cu.Required) ($($cu.Kb), out-of-band 2026-12-10)" })"
+    } else {
+      # OS not in the table: fall back to any successful 2026-12 cumulative update in the history
+      $s = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher()
+      $n = $s.GetTotalHistoryCount()
+      $hist = if ($n -gt 0) { @($s.QueryHistory(0, $n)) } else { @() }
+      $cuOk = [bool]($hist | Where-Object { $_.Title -match '^2026-12 (Cumulative Update for (Windows|Microsoft server operating system)|Security Update \(KB\d+\))' -and $_.Title -notmatch '\.NET' -and $_.ResultCode -eq 2 })
+      $cuText = "Windows build $($cu.Build) not in the fixed-build table, 2026-12 CU in history $(if ($cuOk) { 'yes' } else { 'MISSING' })"
+    }
   }
   $pending = Test-RebootPending
   $bad = @(Get-W3wpChildrenLive | Where-Object { $Benign -notcontains $_.Name })
-  Write-Log "VERIFY: .NET $($net.Version) patched=$($net.Patched)  WindowsCU=$(if ($CheckCU) { $cuOk } else { 'skipped' })  RestartPending=$pending  NewW3wpChildren=$($bad.Count)"
+  Write-Log "VERIFY: .NET $($net.Version) patched=$($net.Patched)  WindowsCU: $cuText  RestartPending=$pending  NewW3wpChildren=$($bad.Count)"
   foreach ($k in $bad) { Write-Log "  ALERT live w3wp child: $($k.Name) $($k.CommandLine)" }
   $state = if ($net.Patched -and $cuOk -and -not $pending) { 'PASS' } elseif ($pending) { 'PENDING' } else { 'FAIL' }
-  [pscustomobject]@{ State = $state; Text = ".NET $($net.Version), CU $(if ($CheckCU) { if ($cuOk) {'installed'} else {'MISSING'} } else {'skipped'}), restart pending $pending"; NewChildren = $bad.Count }
+  [pscustomobject]@{ State = $state; Text = ".NET $($net.Version), $cuText, restart pending $pending"; NewChildren = $bad.Count }
 }
 
 # ---------------------------------------------------------------- MAIN
@@ -645,6 +695,8 @@ function Write-Banner {
   $ras = Get-Service RemoteAccess -ErrorAction SilentlyContinue
   $h2 = Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Services\HTTP\Parameters' -ErrorAction SilentlyContinue
   Write-Log "=== NemesIIS $Mode on $env:COMPUTERNAME, $($os.Caption) build $($os.BuildNumber)"
+  $cu = Get-WinCuStatus
+  if ($cu.Known) { Write-Log "Windows build $($cu.Build); CVE-2026-145705 and CVE-2026-105519 need $($cu.Required) or later ($($cu.Kb), out-of-band 2026-12-10): $(if ($cu.Patched) { 'OK' } else { 'NOT YET' })" }
   if ($script:OsBuild -lt 14393) { Write-Log "WARNING: Server 2012 / 2012 R2 or older. No fix published. Take IIS off the internet or remove ASP.NET." }
   Write-Log ("Exchange={0}  RRAS/SSTP service={1}  HTTP.sys EnableHttp2Tls={2} EnableHttp3={3} (blank = default, on)" -f $script:IsExchange, $(if ($ras) { $ras.Status } else { 'absent' }), $h2.EnableHttp2Tls, $h2.EnableHttp3)
 }
@@ -732,7 +784,7 @@ function Step-Patch {
   }
   Send-Status 1001 "INSTALLED, restarting in 2 minutes. Verification runs 5 minutes after boot."
   $script:Restarting = $true
-  Invoke-Native { shutdown.exe /r /t 120 /c "Consider IT: .NET Framework and Windows security updates (CVE-2026-142748)" /d p:2:17 } | Out-Null
+  Invoke-Native { shutdown.exe /r /t 120 /c "Consider IT: .NET Framework and Windows security updates (CVE-2026-142748, CVE-2026-105519)" /d p:2:17 } | Out-Null
   return 3010
 }
 
@@ -746,7 +798,7 @@ function Show-Menu {
     $st = Read-State
     $net = Get-NetFxStatus
     Write-Host ""
-    Write-Host "  NemesIIS (CVE-2026-142748) / iis2bleed (CVE-2026-145705)   $env:COMPUTERNAME" -ForegroundColor Cyan
+    Write-Host "  NemesIIS (CVE-2026-142748) / iis2bleed (CVE-2026-145705) / CVE-2026-105519   $env:COMPUTERNAME" -ForegroundColor Cyan
     Write-Host "  .NET 4.x build $($net.Version)  patched: $($net.Patched)"
     Write-Host "  Last compromise check: $(if ($st.HuntTime) { "$($st.HuntTime)  $($st.HuntSummary)" } else { 'never' })"
     Write-Host "  Logs: $LogDir    Evidence: $EvDir"
